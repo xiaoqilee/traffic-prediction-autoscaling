@@ -18,6 +18,15 @@ FORECAST_PATH = BUNDLE / "forecasts" / "validation.csv"
 SWEEP_OUTPUT = REPO_ROOT / "part3" / "outputs" / "metrics" / "headroom_sweep.csv"
 FIGURE_OUTPUT = REPO_ROOT / "part3" / "outputs" / "figures" / "headroom_sweep.png"
 
+# Shared plotting style, reused by equal_cost.py so both figures stay consistent.
+PATTERNS = {"steady_01": "steady", "steady_02": "steady",
+            "bursty_01": "bursty", "bursty_02": "bursty"}
+MODEL_ORDER = ["persistence", "linear", "tree", "tree_q50", "tree_underprediction"]
+COLORS = {"persistence": "#e07b39", "linear": "#4c8cbf", "tree": "#5aab5a",
+          "tree_q50": "#AA3377", "tree_underprediction": "#CC3311"}
+MARKERS = {"persistence": "o", "linear": "s", "tree": "^",
+           "tree_q50": "D", "tree_underprediction": "P"}
+
 
 def run_sweep(
     traffic,
@@ -101,16 +110,11 @@ def run_sweep(
 
 def plot_sweep(sweep_df, output_path):
     """Plot cost (server_minutes) vs SLO violation rate, one line per model."""
-    patterns = {"steady_01": "steady", "steady_02": "steady",
-                "bursty_01": "bursty", "bursty_02": "bursty"}
-    sweep_df["pattern"] = sweep_df["workload_id"].map(patterns)
+    sweep_df["pattern"] = sweep_df["workload_id"].map(PATTERNS)
 
-    model_order = ["persistence", "linear", "tree", "tree_q50", "tree_underprediction"]
-    models = [m for m in model_order if m in sweep_df["model"].unique()]
-    colors = {"persistence": "#e07b39", "linear": "#4c8cbf", "tree": "#5aab5a",
-              "tree_q50": "#AA3377", "tree_underprediction": "#CC3311"}
-    markers = {"persistence": "o", "linear": "s", "tree": "^",
-               "tree_q50": "D", "tree_underprediction": "P"}
+    models = [m for m in MODEL_ORDER if m in sweep_df["model"].unique()]
+    colors = COLORS
+    markers = MARKERS
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharey=False)
 
