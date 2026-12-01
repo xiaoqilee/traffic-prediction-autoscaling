@@ -685,5 +685,177 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(len(outcomes), expected_arrivals)
         self.assertGreater(summary["server_minutes"], 0)
 
+class SimulatorValidityRegressionTests(unittest.TestCase):
+    def test_failed_dispatch_preserves_fifo_order(self):
+        service_pool = ServicePool(active_servers=1, service_time_seconds=1.0)
+        request_queue = RequestQueue(timeout_seconds=60)
+
+        # Occupy the only server until t=5.0
+        service_pool.assign_if_available(current_time=4.0)
+
+        request_queue.add(WaitingRequest("oldest", 4.1))
+        request_queue.add(WaitingRequest("second", 4.2))
+        request_queue.add(WaitingRequest("third", 4.3))
+
+        # Repeated failed dispatches while busy must not rotate the queue
+        for t in (4.4, 4.5, 4.6):
+            result = dispatch_next_waiting_request(t, service_pool, request_queue)
+            self.assertIsNone(result)
+            self.assertEqual(
+                request_queue.request_ids(),
+                ["oldest", "second", "third"],
+            )
+
+        # Once free at t=5.0, oldest must be served first
+        served = dispatch_next_waiting_request(5.0, service_pool, request_queue)
+        self.assertEqual(served["request"].request_id, "oldest")
+        self.assertEqual(request_queue.request_ids(), ["second", "third"])
+
+    def test_failed_dispatch_does_not_hide_expiring_request(self):
+        service_pool = ServicePool(active_servers=1, service_time_seconds=5.0)
+        request_queue = RequestQueue(timeout_seconds=10.0)
+
+        # Server busy from t=0.0 to t=5.0
+        service_pool.assign_if_available(current_time=0.0)
+
+        request_queue.add(WaitingRequest("old", 1.0))   # expires at 11.0
+        request_queue.add(WaitingRequest("new", 4.0))   # expires at 14.0
+
+        # Failed dispatch at t=4.5 must not move "old" behind "new"
+        self.assertIsNone(
+            dispatch_next_waiting_request(4.5, service_pool, request_queue)
+        )
+
+        # At t=11.0, "old" must expire even though "new" is still valid
+        request_queue.expire_requests(current_time=11.0)
+        self.assertEqual(request_queue.dropped_request_ids, ["old"])
+        self.assertEqual(request_queue.request_ids(), ["new"])
+
+    def test_completed_requests_never_finish_before_arrival_plus_service_time(self):
+        traffic = pd.DataFrame(
+            [
+                {
+                    "workload_id": "steady_check",
+                    "minute": 0,
+                    "request_count": 25,
+                    "split": "validation",
+                },
+                {
+                    "workload_id": "steady_check",
+                    "minute": 1,
+                    "request_count": 25,
+                    "split": "validation",
+                },
+            ]
+        )
+        forecasts = pd.DataFrame(
+            [
+                {
+                    "workload_id": "steady_check",
+                    "prediction_time": 0,
+                    "target_minute": 3,
+                    "model": "tree",
+                    "predicted_count": 25.0,
+                },
+                {
+                    "workload_id": "steady_check",
+                    "prediction_time": 1,
+                    "target_minute": 4,
+                    "model": "tree",
+                    "predicted_count": 25.0,
+                },
+            ]
+        )
+        config = {
+            "capacity_per_server_per_minute": 60,
+            "service_time_seconds": 1.0,
+            "startup_delay_minutes": 3,
+            "request_timeout_seconds": 60,
+            "slo_seconds": 5,
+            "initial_active_servers": 1,
+            "minimum_servers": 1,
+            "arrival_mode": "uniform",
+            "random_seed": 42,
+        }
+
+        result = simulate_replay(
+            traffic=traffic,
+            forecasts=forecasts,
+            config=config,
+            policy="forecast",
+            workload_id="steady_check",
+            model="tree",
+            run_id="arrival-order-check",
+        )
+        outcomes = result["request_outcomes"]
+        completed = outcomes.loc[outcomes["status"].eq("completed")]
+
+        self.assertEqual(len(completed), 50)
+        self.assertTrue(
+            (
+                completed["completion_time_seconds"]
+                >= completed["arrival_time_seconds"] + config["service_time_seconds"] - 1e-9
+            ).all()
+        )
+        self.assertTrue(
+            (
+                completed["response_time_seconds"]
+                >= config["service_time_seconds"] - 1e-9
+            ).all()
+        )
+
+    def test_saturated_replay_preserves_fifo_completion_order(self):
+        traffic = pd.DataFrame(
+            [
+                {
+                    "workload_id": "sat_fifo",
+                    "minute": 0,
+                    "request_count": 90,
+                    "split": "validation",
+                }
+            ]
+        )
+        forecasts = pd.DataFrame(
+            [
+                {
+                    "workload_id": "sat_fifo",
+                    "prediction_time": 0,
+                    "target_minute": 3,
+                    "model": "tree",
+                    "predicted_count": 10.0,
+                }
+            ]
+        )
+        config = {
+            "capacity_per_server_per_minute": 60,
+            "service_time_seconds": 1.0,
+            "startup_delay_minutes": 3,
+            "request_timeout_seconds": 120,
+            "slo_seconds": 5,
+            "initial_active_servers": 1,
+            "minimum_servers": 1,
+            "arrival_mode": "uniform",
+            "random_seed": 42,
+        }
+
+        result = simulate_replay(
+            traffic=traffic,
+            forecasts=forecasts,
+            config=config,
+            policy="forecast",
+            workload_id="sat_fifo",
+            model="tree",
+            run_id="saturated-fifo-check",
+        )
+        completed = (
+            result["request_outcomes"]
+            .loc[lambda df: df["status"].eq("completed")]
+            .sort_values("arrival_time_seconds")
+        )
+
+        # With a single server and constant service time, completion order must be non-decreasing
+        self.assertEqual(len(completed), 90)
+        self.assertTrue(completed["completion_time_seconds"].is_monotonic_increasing)
+        
 if __name__ == "__main__":
     unittest.main()

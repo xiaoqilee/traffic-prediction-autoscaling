@@ -559,8 +559,8 @@ bursty_02_persistence,bursty_02,persistence,14101,9,10,0,1,0,0
 bursty_02_persistence,bursty_02,persistence,14102,17,17,0,1,0,0
 bursty_02_persistence,bursty_02,persistence,14103,23,23,0,1,0,0
 bursty_02_persistence,bursty_02,persistence,14104,143,59,0,1,0,83
-bursty_02_persistence,bursty_02,persistence,14105,24,60,21,1,2,26
-bursty_02_persistence,bursty_02,persistence,14106,13,27,13,1,0,0
+bursty_02_persistence,bursty_02,persistence,14105,24,60,23,1,2,24
+bursty_02_persistence,bursty_02,persistence,14106,13,38,0,1,0,0
 bursty_02_persistence,bursty_02,persistence,14107,39,38,0,1,0,0
 bursty_02_persistence,bursty_02,persistence,14108,34,35,0,1,0,0
 bursty_02_persistence,bursty_02,persistence,14109,24,24,0,1,0,0
@@ -683,8 +683,8 @@ bursty_02_linear,bursty_02,linear,14101,9,10,0,1,0,0
 bursty_02_linear,bursty_02,linear,14102,17,17,0,1,0,0
 bursty_02_linear,bursty_02,linear,14103,23,23,0,1,0,0
 bursty_02_linear,bursty_02,linear,14104,143,59,0,1,0,83
-bursty_02_linear,bursty_02,linear,14105,24,60,21,1,0,26
-bursty_02_linear,bursty_02,linear,14106,13,27,13,1,0,0
+bursty_02_linear,bursty_02,linear,14105,24,60,23,1,0,24
+bursty_02_linear,bursty_02,linear,14106,13,38,0,1,0,0
 bursty_02_linear,bursty_02,linear,14107,39,38,0,1,0,0
 bursty_02_linear,bursty_02,linear,14108,34,35,0,1,0,0
 bursty_02_linear,bursty_02,linear,14109,24,24,0,1,0,0
@@ -807,8 +807,8 @@ bursty_02_tree,bursty_02,tree,14101,9,10,0,1,0,0
 bursty_02_tree,bursty_02,tree,14102,17,17,0,1,0,0
 bursty_02_tree,bursty_02,tree,14103,23,23,0,1,0,0
 bursty_02_tree,bursty_02,tree,14104,143,59,0,1,0,83
-bursty_02_tree,bursty_02,tree,14105,24,60,21,1,0,26
-bursty_02_tree,bursty_02,tree,14106,13,27,13,1,0,0
+bursty_02_tree,bursty_02,tree,14105,24,60,23,1,0,24
+bursty_02_tree,bursty_02,tree,14106,13,38,0,1,0,0
 bursty_02_tree,bursty_02,tree,14107,39,38,0,1,0,0
 bursty_02_tree,bursty_02,tree,14108,34,35,0,1,0,0
 bursty_02_tree,bursty_02,tree,14109,24,24,0,1,0,0
@@ -931,8 +931,8 @@ bursty_02_reactive,bursty_02,reactive,14101,9,10,0,1,0,0
 bursty_02_reactive,bursty_02,reactive,14102,17,17,0,1,0,0
 bursty_02_reactive,bursty_02,reactive,14103,23,23,0,1,0,0
 bursty_02_reactive,bursty_02,reactive,14104,143,59,0,1,0,83
-bursty_02_reactive,bursty_02,reactive,14105,24,60,21,1,2,26
-bursty_02_reactive,bursty_02,reactive,14106,13,27,13,1,0,0
+bursty_02_reactive,bursty_02,reactive,14105,24,60,23,1,2,24
+bursty_02_reactive,bursty_02,reactive,14106,13,38,0,1,0,0
 bursty_02_reactive,bursty_02,reactive,14107,39,38,0,1,0,0
 bursty_02_reactive,bursty_02,reactive,14108,34,35,0,1,0,0
 bursty_02_reactive,bursty_02,reactive,14109,24,24,0,1,0,0
