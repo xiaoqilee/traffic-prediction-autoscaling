@@ -4,6 +4,7 @@ from pathlib import Path
 import pandas as pd
 import numpy as np
 import math
+import heapq
 from collections import deque
 from dataclasses import dataclass
 
@@ -199,6 +200,12 @@ class RequestQueue:
         self._waiting = deque()
         self.dropped_request_ids = []
 
+    def next_expiration_time(self):
+            """Return the earliest timeout timestamp in the FIFO queue, or None."""
+            if not self._waiting:
+                return None
+            return self._waiting[0].arrival_time_seconds + self.timeout_seconds
+
     def add(self, request):
         self._waiting.append(request)
 
@@ -257,6 +264,10 @@ class ServicePool:
             [float(current_time)] * count
         )
 
+    def has_available(self, current_time):
+            """Return True if at least one active server is idle at current_time."""
+            return any(time <= current_time for time in self.available_at)
+
     def remove_idle_servers(self, count, current_time):
         """Remove idle servers, leaving busy servers untouched."""
         removed = 0
@@ -297,7 +308,13 @@ def dispatch_request(
     service_pool,
     request_queue,
 ):
-    """Serve a request immediately or place it in the FIFO queue."""
+    """Serve a request immediately if no backlog exists, or enqueue FIFO."""
+    request_queue.expire_requests(current_time)
+
+    if len(request_queue) > 0:
+        request_queue.add(request)
+        return None
+
     assignment = service_pool.assign_if_available(current_time)
 
     if assignment is None:
@@ -318,18 +335,21 @@ def dispatch_next_waiting_request(
     service_pool,
     request_queue,
 ):
-    """Serve the oldest queued request when capacity becomes available."""
-    request = request_queue.pop_next(current_time)
+    """Serve the oldest queued request only when capacity is available."""
+    request_queue.expire_requests(current_time)
 
-    if request is None:
+    if len(request_queue) == 0:
+        return None
+
+    if not service_pool.has_available(current_time):
         return None
 
     assignment = service_pool.assign_if_available(current_time)
 
     if assignment is None:
-        request_queue.add(request)
         return None
 
+    request = request_queue.pop_next(current_time)
     server_index, completion_time = assignment
 
     return {
@@ -492,14 +512,12 @@ def simulate_replay(
         - start_minute * 60
     )
 
-    arrivals_by_second = {}
+    arrivals_by_minute = {}
 
     for row in arrivals.itertuples(index=False):
-        second = int(
-            math.floor(row.relative_time_seconds)
-        )
-        arrivals_by_second.setdefault(
-            second,
+        minute_offset = int(row.relative_time_seconds // 60)
+        arrivals_by_minute.setdefault(
+            minute_offset,
             [],
         ).append(row)
 
@@ -541,7 +559,8 @@ def simulate_replay(
     )
 
     request_records = {}
-    completion_schedule = {}
+    completion_heap = []
+    completion_seq = 0
     minute_logs = {}
     dropped_seen = 0
 
@@ -580,6 +599,8 @@ def simulate_replay(
         dropped_seen += len(new_drops)
 
     def record_service(result):
+        nonlocal completion_seq
+
         if result is None:
             return
 
@@ -599,16 +620,24 @@ def simulate_replay(
             }
         )
 
-        completion_second = int(
-            math.ceil(completion_time)
+        heapq.heappush(
+            completion_heap,
+            (completion_time, completion_seq, request.request_id),
         )
+        completion_seq += 1
 
-        completion_schedule.setdefault(
-            completion_second,
-            [],
-        ).append(request.request_id)
+    def process_completions_up_to(current_time, current_minute):
+        completed_count = 0
+        while completion_heap and completion_heap[0][0] <= current_time:
+            heapq.heappop(completion_heap)
+            completed_count += 1
 
-    def drain_waiting_requests(current_time):
+        if completed_count:
+            counter_for(min(current_minute, end_minute))["completed"] += (
+                completed_count
+            )
+
+    def drain_waiting_requests(current_time, current_minute):
         while True:
             result = dispatch_next_waiting_request(
                 current_time=current_time,
@@ -616,130 +645,162 @@ def simulate_replay(
                 request_queue=request_queue,
             )
 
-            capture_new_drops(
-                start_minute
-                + int(current_time // 60)
-            )
+            capture_new_drops(current_minute)
 
             if result is None:
                 break
 
             record_service(result)
 
-    for current_second in range(
-        traffic_duration_seconds
-    ):
-        current_minute = start_minute + (
-            current_second // 60
-        )
-        counter = counter_for(current_minute)
+    def next_pending_activation():
+        if not server_pool.pending_ready_times:
+            return None
+        return min(server_pool.pending_ready_times)
 
-        newly_active = activate_ready_servers(
+    def advance_non_arrival_events(event_time, current_minute):
+        activate_ready_servers(
             server_pool,
             service_pool,
-            current_second,
+            event_time,
         )
-
-        # Process requests whose service finished now.
-        completed_now = completion_schedule.pop(
-            current_second,
-            [],
-        )
-        counter["completed"] += len(completed_now)
-
-        request_queue.expire_requests(
-            current_second
-        )
+        process_completions_up_to(event_time, current_minute)
+        request_queue.expire_requests(event_time)
         capture_new_drops(current_minute)
+        drain_waiting_requests(event_time, current_minute)
 
-        # Serve queued requests whenever capacity becomes available.
-        drain_waiting_requests(current_second)
+    total_minutes = end_minute - start_minute + 1
+
+    for minute_offset in range(total_minutes):
+        current_minute = start_minute + minute_offset
+        minute_start = float(minute_offset * 60)
+        minute_end = float((minute_offset + 1) * 60)
+        counter = counter_for(current_minute)
+
+        # Process activations, completions, timeouts, and queue draining at minute start.
+        advance_non_arrival_events(minute_start, current_minute)
 
         # Make a scaling decision at each minute boundary.
-        if current_second % 60 == 0:
-            if policy in {"forecast", "forecast_headroom", "forecast_queue_feedback"}:
-                predicted_count = forecast_by_minute.get(
-                    current_minute
-                )
+        if policy in {"forecast", "forecast_headroom", "forecast_queue_feedback"}:
+            predicted_count = forecast_by_minute.get(
+                current_minute
+            )
 
-                if predicted_count is not None:
-                    target_servers = choose_target_servers(
-                        policy,
-                        config[
-                            "capacity_per_server_per_minute"
-                        ],
-                        config["minimum_servers"],
-                        predicted_count=predicted_count,
-                        headroom_factor=headroom_factor,
-                        queue_length=len(request_queue),
-                        queue_feedback_weight=queue_feedback_weight,
-                    )
-                    apply_target_servers(
-                        target_servers,
-                        server_pool,
-                        service_pool,
-                        current_second,
-                    )
-
-            else:
-                previous_actual = actual_by_minute.get(
-                    current_minute - 1,
-                    0,
-                )
-
+            if predicted_count is not None:
                 target_servers = choose_target_servers(
-                    "reactive",
+                    policy,
                     config[
                         "capacity_per_server_per_minute"
                     ],
                     config["minimum_servers"],
-                    previous_actual_count=previous_actual,
+                    predicted_count=predicted_count,
+                    headroom_factor=headroom_factor,
+                    queue_length=len(request_queue),
+                    queue_feedback_weight=queue_feedback_weight,
                 )
-
                 apply_target_servers(
                     target_servers,
                     server_pool,
                     service_pool,
-                    current_second,
+                    minute_start,
+                )
+        else:
+            previous_actual = actual_by_minute.get(
+                current_minute - 1,
+                0,
+            )
+
+            target_servers = choose_target_servers(
+                "reactive",
+                config[
+                    "capacity_per_server_per_minute"
+                ],
+                config["minimum_servers"],
+                previous_actual_count=previous_actual,
+            )
+
+            apply_target_servers(
+                target_servers,
+                server_pool,
+                service_pool,
+                minute_start,
+            )
+
+        # Handle zero-delay startups if configured.
+        activate_ready_servers(
+            server_pool,
+            service_pool,
+            minute_start,
+        )
+        drain_waiting_requests(minute_start, current_minute)
+
+        # Process all events in [minute_start, minute_end) in exact timestamp order.
+        minute_arrivals = arrivals_by_minute.get(minute_offset, [])
+        arrival_idx = 0
+
+        while True:
+            candidates = []
+
+            if arrival_idx < len(minute_arrivals):
+                candidates.append(
+                    minute_arrivals[arrival_idx].relative_time_seconds
                 )
 
-        # Process new arrivals during this second.
-        for row in arrivals_by_second.get(
-            current_second,
-            [],
-        ):
-            request = WaitingRequest(
-                request_id=row.request_id,
-                arrival_time_seconds=(
-                    row.relative_time_seconds
-                ),
-            )
+            if completion_heap and completion_heap[0][0] < minute_end:
+                candidates.append(completion_heap[0][0])
 
-            request_records[request.request_id] = {
-                "run_id": run_id,
-                "workload_id": workload_id,
-                "model": model,
-                "request_id": request.request_id,
-                "arrival_time_seconds": (
-                    row.relative_time_seconds
-                ),
-                "completion_time_seconds": None,
-                "response_time_seconds": None,
-                "status": "waiting",
-            }
+            act_time = next_pending_activation()
+            if act_time is not None and act_time < minute_end:
+                candidates.append(act_time)
 
-            counter["arrivals"] += 1
+            exp_time = request_queue.next_expiration_time()
+            if exp_time is not None and exp_time < minute_end:
+                candidates.append(exp_time)
 
-            result = dispatch_request(
-                request=request,
-                current_time=current_second,
-                service_pool=service_pool,
-                request_queue=request_queue,
-            )
+            if not candidates:
+                break
 
-            record_service(result)
+            event_time = min(candidates)
+            advance_non_arrival_events(event_time, current_minute)
 
-        capture_new_drops(current_minute)
+            while (
+                arrival_idx < len(minute_arrivals)
+                and minute_arrivals[arrival_idx].relative_time_seconds <= event_time
+            ):
+                row = minute_arrivals[arrival_idx]
+                arrival_idx += 1
+
+                request = WaitingRequest(
+                    request_id=row.request_id,
+                    arrival_time_seconds=(
+                        row.relative_time_seconds
+                    ),
+                )
+
+                request_records[request.request_id] = {
+                    "run_id": run_id,
+                    "workload_id": workload_id,
+                    "model": model,
+                    "request_id": request.request_id,
+                    "arrival_time_seconds": (
+                        row.relative_time_seconds
+                    ),
+                    "completion_time_seconds": None,
+                    "response_time_seconds": None,
+                    "status": "waiting",
+                }
+
+                counter["arrivals"] += 1
+
+                result = dispatch_request(
+                    request=request,
+                    current_time=row.relative_time_seconds,
+                    service_pool=service_pool,
+                    request_queue=request_queue,
+                )
+
+                record_service(result)
+
+            capture_new_drops(current_minute)
 
         counter["active_servers"] = (
             service_pool.active_servers
@@ -749,50 +810,40 @@ def simulate_replay(
         )
         counter["queue_length"] = len(request_queue)
 
-    # drain requests that remain queued after the final traffic second
+    # Drain requests that remain queued or in service after the final traffic minute.
     drain_time = float(traffic_duration_seconds)
 
-    while len(request_queue) > 0 or completion_schedule:
-        activate_ready_servers(
-            server_pool,
-            service_pool,
-            drain_time,
-        )
-
-        completed_now = completion_schedule.pop(
-            int(math.ceil(drain_time)),
-            [],
-        )
-        counter_for(end_minute)["completed"] += len(
-            completed_now
-        )
-
-        request_queue.expire_requests(drain_time)
+    while len(request_queue) > 0 or completion_heap:
+        advance_non_arrival_events(drain_time, end_minute)
         capture_new_drops(end_minute)
 
-        drain_waiting_requests(drain_time)
-        capture_new_drops(end_minute)
-
-        if len(request_queue) == 0 and not completion_schedule:
+        if len(request_queue) == 0 and not completion_heap:
             break
 
-        future_times = list(completion_schedule.keys())
-        future_times.extend(server_pool.pending_ready_times)
+        future_times = []
+        if completion_heap:
+            future_times.append(completion_heap[0][0])
+
+        act_time = next_pending_activation()
+        if act_time is not None:
+            future_times.append(act_time)
+
+        exp_time = request_queue.next_expiration_time()
+        if exp_time is not None:
+            future_times.append(exp_time)
 
         if not future_times:
             break
 
-        next_time = min(float(time) for time in future_times)
-
+        next_time = min(future_times)
         if next_time <= drain_time:
-            drain_time += 1.0
-        else:
-            drain_time = next_time
+            break
+        drain_time = next_time
 
     final_counter = counter_for(end_minute)
     final_counter["active_servers"] = service_pool.active_servers
     final_counter["starting_servers"] = server_pool.starting_servers
-    final_counter["queue_length"] = len(request_queue)
+    final_counter["queue_length"] = len(request_queue)    
 
     minute_frame = pd.DataFrame(
         list(minute_logs.values())
